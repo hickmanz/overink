@@ -1,12 +1,32 @@
 using System.IO;
+using System.Text.Json;
 using System.Windows.Ink;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using OverInk.Models;
 
 namespace OverInk.Editor;
 
 public sealed class CaptureLibrary : IDisposable
 {
     public const string SidecarFolderName = ".overink";
+
+    private static readonly JsonSerializerOptions LayerJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    private sealed record LayerManifestEntry(string Id, double X, double Y, double Width, double Height);
+
+    private sealed record TextManifestEntry(
+        string Id,
+        string Text,
+        double X,
+        double Y,
+        double Width,
+        double FontSize,
+        string Color,
+        bool HasBackground);
 
     /// <summary>Upper limit for a capture's veil; past this the screenshot is mostly washed out.</summary>
     public const double MaxVeil = 0.9;
@@ -168,6 +188,8 @@ public sealed class CaptureLibrary : IDisposable
             Consider(SidecarPath(item.SidecarBaseName!, ".orig.png"));
             Consider(SidecarPath(item.SidecarBaseName!, ".isf"));
             Consider(SidecarPath(item.SidecarBaseName!, ".veil"));
+            Consider(SidecarPath(item.SidecarBaseName!, ".layers.json"));
+            Consider(SidecarPath(item.SidecarBaseName!, ".texts.json"));
         }
 
         return ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -216,6 +238,138 @@ public sealed class CaptureLibrary : IDisposable
         }
 
         return 0;
+    }
+
+    /// <summary>Loads the editable pasted-image layers stored beside a capture (empty when it has none).</summary>
+    public List<PastedImage> LoadLayers(CaptureItem item)
+    {
+        var result = new List<PastedImage>();
+        if (!item.HasEditableSidecars)
+        {
+            return result;
+        }
+
+        var baseName = item.SidecarBaseName!;
+        var manifestPath = SidecarPath(baseName, ".layers.json");
+        if (!File.Exists(manifestPath))
+        {
+            return result;
+        }
+
+        List<LayerManifestEntry>? entries;
+        try
+        {
+            entries = JsonSerializer.Deserialize<List<LayerManifestEntry>>(
+                File.ReadAllText(manifestPath),
+                LayerJsonOptions);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            return result;
+        }
+
+        if (entries is null)
+        {
+            return result;
+        }
+
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Id) || entry.Id.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                continue;
+            }
+
+            var blobPath = LayerImagePath(baseName, entry.Id);
+            if (!File.Exists(blobPath))
+            {
+                continue;
+            }
+
+            try
+            {
+                var bitmap = LoadBitmap(blobPath);
+                var w = double.IsFinite(entry.Width) && entry.Width > 0 ? entry.Width : bitmap.PixelWidth;
+                var h = double.IsFinite(entry.Height) && entry.Height > 0 ? entry.Height : bitmap.PixelHeight;
+                var x = double.IsFinite(entry.X) ? entry.X : 0;
+                var y = double.IsFinite(entry.Y) ? entry.Y : 0;
+                result.Add(new PastedImage
+                {
+                    Id = entry.Id,
+                    Source = bitmap,
+                    X = x,
+                    Y = y,
+                    Width = w,
+                    Height = h
+                });
+            }
+            catch
+            {
+                // Skip unreadable layer image rather than failing the whole capture load.
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Loads the editable text boxes stored beside a capture (empty when it has none).</summary>
+    public List<TextAnnotation> LoadTexts(CaptureItem item)
+    {
+        var result = new List<TextAnnotation>();
+        if (!item.HasEditableSidecars)
+        {
+            return result;
+        }
+
+        var manifestPath = SidecarPath(item.SidecarBaseName!, ".texts.json");
+        if (!File.Exists(manifestPath))
+        {
+            return result;
+        }
+
+        List<TextManifestEntry>? entries;
+        try
+        {
+            entries = JsonSerializer.Deserialize<List<TextManifestEntry>>(
+                File.ReadAllText(manifestPath),
+                LayerJsonOptions);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            return result;
+        }
+
+        if (entries is null)
+        {
+            return result;
+        }
+
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Text))
+            {
+                continue;
+            }
+
+            var color = ColorHex.TryParse(entry.Color, out var parsed)
+                ? Color.FromRgb(parsed.R, parsed.G, parsed.B)
+                : Color.FromRgb(0xE5, 0x39, 0x35);
+            result.Add(new TextAnnotation
+            {
+                Id = string.IsNullOrWhiteSpace(entry.Id) ? TextAnnotation.NewId() : entry.Id,
+                Text = entry.Text,
+                X = double.IsFinite(entry.X) ? entry.X : 0,
+                Y = double.IsFinite(entry.Y) ? entry.Y : 0,
+                Width = double.IsFinite(entry.Width) && entry.Width > 0 ? entry.Width : 0,
+                FontSize = double.IsFinite(entry.FontSize)
+                    ? Math.Clamp(entry.FontSize, TextAnnotation.MinFontSize, TextAnnotation.MaxFontSize)
+                    : TextAnnotation.DefaultFontSize,
+                Color = color,
+                HasBackground = entry.HasBackground
+            });
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -348,7 +502,9 @@ public sealed class CaptureLibrary : IDisposable
         StrokeCollection strokes,
         BitmapSource flattened,
         double veil = 0,
-        bool originalChanged = true)
+        bool originalChanged = true,
+        IReadOnlyList<PastedImage>? layers = null,
+        IReadOnlyList<TextAnnotation>? texts = null)
     {
         // The original only changes when the capture is cropped (or first promoted); re-encoding it on every
         // save was about half of the cost of a save. It is still written if its file is missing.
@@ -372,6 +528,15 @@ public sealed class CaptureLibrary : IDisposable
         {
             WriteStrokes(item.SidecarBaseName!, strokes);
             WriteVeil(item.SidecarBaseName!, veil);
+            if (layers is not null)
+            {
+                WriteLayers(item.SidecarBaseName!, layers);
+            }
+
+            if (texts is not null)
+            {
+                WriteTexts(item.SidecarBaseName!, texts);
+            }
         }
     }
 
@@ -400,6 +565,13 @@ public sealed class CaptureLibrary : IDisposable
             MoveIfExists(SidecarPath(oldBase, ".orig.png"), SidecarPath(newBaseName, ".orig.png"));
             MoveIfExists(SidecarPath(oldBase, ".isf"), SidecarPath(newBaseName, ".isf"));
             MoveIfExists(SidecarPath(oldBase, ".veil"), SidecarPath(newBaseName, ".veil"));
+            MoveIfExists(SidecarPath(oldBase, ".layers.json"), SidecarPath(newBaseName, ".layers.json"));
+            MoveIfExists(SidecarPath(oldBase, ".texts.json"), SidecarPath(newBaseName, ".texts.json"));
+            foreach (var (from, id) in EnumerateLayerImageFiles(oldBase))
+            {
+                MoveIfExists(from, LayerImagePath(newBaseName, id));
+            }
+
             newSidecar = newBaseName;
         }
 
@@ -438,7 +610,7 @@ public sealed class CaptureLibrary : IDisposable
 
             if (item.HasEditableSidecars)
             {
-                foreach (var suffix in new[] { ".orig.png", ".isf", ".veil" })
+                foreach (var suffix in new[] { ".orig.png", ".isf", ".veil", ".layers.json", ".texts.json" })
                 {
                     var from = SidecarPath(item.SidecarBaseName!, suffix);
                     if (!File.Exists(from))
@@ -447,6 +619,13 @@ public sealed class CaptureLibrary : IDisposable
                     }
 
                     var to = SidecarPath(baseName, suffix);
+                    File.Copy(from, to, overwrite: true);
+                    made.Add(to);
+                }
+
+                foreach (var (from, id) in EnumerateLayerImageFiles(item.SidecarBaseName!))
+                {
+                    var to = LayerImagePath(baseName, id);
                     File.Copy(from, to, overwrite: true);
                     made.Add(to);
                 }
@@ -512,6 +691,8 @@ public sealed class CaptureLibrary : IDisposable
             var orig = SidecarPath(item.SidecarBaseName!, ".orig.png");
             var strokes = SidecarPath(item.SidecarBaseName!, ".isf");
             var veil = SidecarPath(item.SidecarBaseName!, ".veil");
+            var layers = SidecarPath(item.SidecarBaseName!, ".layers.json");
+            var texts = SidecarPath(item.SidecarBaseName!, ".texts.json");
             if (File.Exists(veil))
             {
                 File.Delete(veil);
@@ -526,6 +707,24 @@ public sealed class CaptureLibrary : IDisposable
             {
                 File.Delete(strokes);
             }
+
+            if (File.Exists(layers))
+            {
+                File.Delete(layers);
+            }
+
+            if (File.Exists(texts))
+            {
+                File.Delete(texts);
+            }
+
+            foreach (var (path, _) in EnumerateLayerImageFiles(item.SidecarBaseName!))
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
         }
 
         RaiseChanged();
@@ -533,6 +732,121 @@ public sealed class CaptureLibrary : IDisposable
 
     private string SidecarPath(string sidecarBaseName, string suffix) =>
         Path.Combine(SidecarDirectory, $"{sidecarBaseName}{suffix}");
+
+    private string LayerImagePath(string sidecarBaseName, string layerId) =>
+        Path.Combine(SidecarDirectory, $"{sidecarBaseName}.layer.{layerId}.png");
+
+    private IEnumerable<(string Path, string Id)> EnumerateLayerImageFiles(string sidecarBaseName)
+    {
+        if (!Directory.Exists(SidecarDirectory))
+        {
+            yield break;
+        }
+
+        var prefix = $"{sidecarBaseName}.layer.";
+        const string ext = ".png";
+        foreach (var path in Directory.EnumerateFiles(SidecarDirectory, $"{prefix}*{ext}", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(path);
+            if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                !name.EndsWith(ext, StringComparison.OrdinalIgnoreCase) ||
+                name.Length <= prefix.Length + ext.Length)
+            {
+                continue;
+            }
+
+            var id = name.Substring(prefix.Length, name.Length - prefix.Length - ext.Length);
+            yield return (path, id);
+        }
+    }
+
+    private void WriteLayers(string baseName, IReadOnlyList<PastedImage> layers)
+    {
+        var manifestPath = SidecarPath(baseName, ".layers.json");
+        if (layers.Count == 0)
+        {
+            if (File.Exists(manifestPath))
+            {
+                File.Delete(manifestPath);
+            }
+
+            foreach (var (path, _) in EnumerateLayerImageFiles(baseName).ToList())
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+
+            return;
+        }
+
+        var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<LayerManifestEntry>(layers.Count);
+        foreach (var layer in layers)
+        {
+            keep.Add(layer.Id);
+            var blobPath = LayerImagePath(baseName, layer.Id);
+            if (!File.Exists(blobPath))
+            {
+                SaveBitmap(layer.Source, blobPath);
+            }
+
+            entries.Add(new LayerManifestEntry(layer.Id, layer.X, layer.Y, layer.Width, layer.Height));
+        }
+
+        var json = JsonSerializer.Serialize(entries, LayerJsonOptions);
+        var temp = manifestPath + ".tmp";
+        File.WriteAllText(temp, json);
+        if (File.Exists(manifestPath))
+        {
+            File.Delete(manifestPath);
+        }
+
+        File.Move(temp, manifestPath);
+
+        foreach (var (path, id) in EnumerateLayerImageFiles(baseName).ToList())
+        {
+            if (!keep.Contains(id) && File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    private void WriteTexts(string baseName, IReadOnlyList<TextAnnotation> texts)
+    {
+        var manifestPath = SidecarPath(baseName, ".texts.json");
+        var nonEmpty = texts.Where(t => !string.IsNullOrWhiteSpace(t.Text)).ToList();
+        if (nonEmpty.Count == 0)
+        {
+            if (File.Exists(manifestPath))
+            {
+                File.Delete(manifestPath);
+            }
+
+            return;
+        }
+
+        var entries = nonEmpty.Select(t => new TextManifestEntry(
+            t.Id,
+            t.Text,
+            t.X,
+            t.Y,
+            t.Width,
+            t.FontSize,
+            ColorHex.ToRgbHex(t.Color),
+            t.HasBackground)).ToList();
+        var json = JsonSerializer.Serialize(entries, LayerJsonOptions);
+        var temp = manifestPath + ".tmp";
+        File.WriteAllText(temp, json);
+        if (File.Exists(manifestPath))
+        {
+            File.Delete(manifestPath);
+        }
+
+        File.Move(temp, manifestPath);
+    }
 
     private void WriteSidecarOriginal(string baseName, BitmapSource original) =>
         SaveBitmap(original, SidecarPath(baseName, ".orig.png"));

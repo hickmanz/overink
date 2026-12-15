@@ -20,7 +20,14 @@ public sealed record RemoteLibraryItemDto(string Id, string Name, long CreatedAt
 public sealed record RemoteLibraryStroke(string Color, double Size, float[] Pts, bool IgnorePressure, string? Group = null);
 
 /// <summary><c>Veil</c> is the capture's white wash (0–0.9); the original is served clean and the client applies it.</summary>
-public sealed record RemoteLibraryStrokes(string Rev, int W, int H, List<RemoteLibraryStroke> Strokes, double Veil = 0);
+public sealed record RemoteLibraryStrokes(
+    string Rev,
+    int W,
+    int H,
+    List<RemoteLibraryStroke> Strokes,
+    double Veil = 0,
+    bool HasLayers = false,
+    bool HasTexts = false);
 
 /// <summary><c>Veil</c> is optional: when absent, the capture's stored veil is kept.</summary>
 public sealed record RemoteLibrarySave(string BaseRev, List<RemoteLibraryStroke> Strokes, double? Veil = null);
@@ -50,6 +57,8 @@ public sealed class RemoteLibraryService : IDisposable
     private readonly ConcurrentDictionary<string, byte[]> _thumbs = new();
     private readonly ConcurrentDictionary<string, (int W, int H)> _sizes = new();
     private (string Key, byte[] Bytes)? _scaledOriginal;
+    private (string Key, byte[] Bytes)? _layersOverlay;
+    private (string Key, byte[] Bytes)? _textsOverlay;
 
     private readonly Timer _debounce;
     private readonly object _snapshotGate = new();
@@ -155,6 +164,8 @@ public sealed class RemoteLibraryService : IDisposable
         app.MapGet("/lib", (Delegate)ListAsync);
         app.MapGet("/lib/{id}/thumb", ThumbAsync);
         app.MapGet("/lib/{id}/original", OriginalAsync);
+        app.MapGet("/lib/{id}/layers", LayersAsync);
+        app.MapGet("/lib/{id}/texts", TextsAsync);
         app.MapGet("/lib/{id}/strokes", GetStrokesAsync);
         app.MapPost("/lib/{id}/strokes", SaveStrokesAsync);
         app.MapPost("/lib/{id}/duplicate", DuplicateAsync);
@@ -251,7 +262,6 @@ public sealed class RemoteLibraryService : IDisposable
 
         ctx.Response.Headers.CacheControl = "private, max-age=3600";
 
-
         if (!PngInfo.TryReadSize(path, out var w, out var h) || Math.Max(w, h) <= MaxOriginalEdge)
         {
             return Results.File(OpenShared(path), "image/png");
@@ -268,6 +278,102 @@ public sealed class RemoteLibraryService : IDisposable
         var scaled = await Task.Run(() => BuildScaledPng(path, w, h)).ConfigureAwait(false);
         _scaledOriginal = (key, scaled);
         return Results.File(scaled, "image/png");
+    }
+
+    private async Task<IResult> LayersAsync(HttpContext ctx, string id)
+    {
+        if (Reject(ctx) is { } denied)
+        {
+            return denied;
+        }
+
+        var item = _library.TryGet(id);
+        if (item is null)
+        {
+            return Results.NotFound();
+        }
+
+        var layers = _library.LoadLayers(item);
+        if (layers.Count == 0)
+        {
+            return Results.NotFound();
+        }
+
+        var key = $"{item.Id}|{_library.GetRevision(item)}";
+        if (_layersOverlay is { } cached && cached.Key == key)
+        {
+            ctx.Response.Headers.CacheControl = "private, max-age=3600";
+            return Results.File(cached.Bytes, "image/png");
+        }
+
+        var (w, h) = GetSize(item);
+        if (w <= 0 || h <= 0)
+        {
+            return Results.NotFound();
+        }
+
+        byte[] png;
+        if (Application.Current is { } app)
+        {
+            png = await app.Dispatcher.InvokeAsync(() => BuildLayersOverlayPng(w, h, layers))
+                .Task.ConfigureAwait(false);
+        }
+        else
+        {
+            png = BuildLayersOverlayPng(w, h, layers);
+        }
+
+        _layersOverlay = (key, png);
+        ctx.Response.Headers.CacheControl = "private, max-age=3600";
+        return Results.File(png, "image/png");
+    }
+
+    private async Task<IResult> TextsAsync(HttpContext ctx, string id)
+    {
+        if (Reject(ctx) is { } denied)
+        {
+            return denied;
+        }
+
+        var item = _library.TryGet(id);
+        if (item is null)
+        {
+            return Results.NotFound();
+        }
+
+        var texts = _library.LoadTexts(item);
+        if (texts.Count == 0)
+        {
+            return Results.NotFound();
+        }
+
+        var key = $"{item.Id}|{_library.GetRevision(item)}";
+        if (_textsOverlay is { } cached && cached.Key == key)
+        {
+            ctx.Response.Headers.CacheControl = "private, max-age=3600";
+            return Results.File(cached.Bytes, "image/png");
+        }
+
+        var (w, h) = GetSize(item);
+        if (w <= 0 || h <= 0)
+        {
+            return Results.NotFound();
+        }
+
+        byte[] png;
+        if (Application.Current is { } app)
+        {
+            png = await app.Dispatcher.InvokeAsync(() => BuildTextsOverlayPng(w, h, texts))
+                .Task.ConfigureAwait(false);
+        }
+        else
+        {
+            png = BuildTextsOverlayPng(w, h, texts);
+        }
+
+        _textsOverlay = (key, png);
+        ctx.Response.Headers.CacheControl = "private, max-age=3600";
+        return Results.File(png, "image/png");
     }
 
     private async Task<IResult> GetStrokesAsync(HttpContext ctx, string id)
@@ -297,7 +403,14 @@ public sealed class RemoteLibraryService : IDisposable
                 strokes = new StrokeCollection();
             }
 
-            return new RemoteLibraryStrokes(rev, w, h, ToDtos(strokes), _library.LoadVeil(item));
+            return new RemoteLibraryStrokes(
+                rev,
+                w,
+                h,
+                ToDtos(strokes),
+                _library.LoadVeil(item),
+                _library.LoadLayers(item).Count > 0,
+                _library.LoadTexts(item).Count > 0);
         }).Task.ConfigureAwait(false);
 
         ctx.Response.Headers.CacheControl = "no-store";
@@ -348,10 +461,12 @@ public sealed class RemoteLibraryService : IDisposable
                 var editable = _library.PromoteToEditable(item);
                 var strokes = BuildStrokes(request.Strokes);
                 var original = _library.LoadOriginal(editable);
+                var layers = _library.LoadLayers(editable);
+                var texts = _library.LoadTexts(editable);
                 var veil = request.Veil is { } sent && double.IsFinite(sent)
                     ? Math.Clamp(sent, 0, CaptureLibrary.MaxVeil)
                     : _library.LoadVeil(editable);
-                var flattened = CaptureRenderer.Flatten(original, strokes, veil);
+                var flattened = CaptureRenderer.Flatten(original, strokes, veil, layers, texts);
                 _library.SaveEdit(editable, strokes, flattened, veil);
                 return _library.GetRevision(editable);
             }).Task.ConfigureAwait(false);
@@ -652,6 +767,32 @@ public sealed class RemoteLibraryService : IDisposable
         using var output = new MemoryStream();
         encoder.Save(output);
         return output.ToArray();
+    }
+
+    private static byte[] BuildLayersOverlayPng(int width, int height, IReadOnlyList<PastedImage> layers)
+    {
+        var overlay = CaptureRenderer.RenderLayersOnly(width, height, layers);
+        return EncodeOverlayPng(overlay);
+    }
+
+    private static byte[] BuildTextsOverlayPng(int width, int height, IReadOnlyList<TextAnnotation> texts)
+    {
+        var overlay = CaptureRenderer.RenderTextsOnly(width, height, texts);
+        return EncodeOverlayPng(overlay);
+    }
+
+    private static byte[] EncodeOverlayPng(BitmapSource overlay)
+    {
+        if (Math.Max(overlay.PixelWidth, overlay.PixelHeight) > MaxOriginalEdge)
+        {
+            var scale = (double)MaxOriginalEdge / Math.Max(overlay.PixelWidth, overlay.PixelHeight);
+            var scaled = new TransformedBitmap(overlay, new System.Windows.Media.ScaleTransform(scale, scale));
+            scaled.Freeze();
+            overlay = scaled;
+        }
+
+        using var stream = ImageTransfer.EncodePng(overlay);
+        return stream.ToArray();
     }
 
     private static byte[] BuildScaledPng(string path, int w, int h)

@@ -26,6 +26,14 @@
             </Style.Triggers>
         </Style>
 
+        <!-- Tool toggle sized to share a single full-width row in the right panel -->
+        <Style x:Key="EdToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource DockToolToggle}">
+            <Setter Property="Width" Value="NaN" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Margin" Value="0.5" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+
         <!-- Icon (+ optional text) pill used for zoom presets and tray toggles -->
         <Style x:Key="EdPill" TargetType="Button">
             <Setter Property="Height" Value="30" />
@@ -283,37 +291,41 @@
 
                     <!-- Tools -->
                     <TextBlock Text="TOOLS" Style="{StaticResource SectionLabel}" />
-                    <Border Background="#12FFFFFF" CornerRadius="12" Padding="2" HorizontalAlignment="Left" Margin="0,0,0,22">
-                        <StackPanel Orientation="Horizontal">
-                            <ToggleButton x:Name="SelectToggle" Tag="Select" Style="{StaticResource DockToolToggle}" IsChecked="True"
-                                          Click="Tool_Click" ToolTip="Select (V) — move, recolor, resize or delete strokes and shapes">
+                    <Border Background="#12FFFFFF" CornerRadius="12" Padding="2" HorizontalAlignment="Stretch" Margin="0,0,0,22">
+                        <UniformGrid Columns="8">
+                            <ToggleButton x:Name="SelectToggle" Tag="Select" Style="{StaticResource EdToolToggle}" IsChecked="True"
+                                          Click="Tool_Click" ToolTip="Select (V) — move, recolor, resize or delete strokes, images, and text">
                                 <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconSelect}" />
                             </ToggleButton>
-                            <ToggleButton x:Name="PenToggle" Tag="Pen" Style="{StaticResource DockToolToggle}"
+                            <ToggleButton x:Name="PenToggle" Tag="Pen" Style="{StaticResource EdToolToggle}"
                                           Click="Tool_Click" ToolTip="Pen (P)">
                                 <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconPen}" />
                             </ToggleButton>
-                            <ToggleButton x:Name="LineToggle" Tag="Line" Style="{StaticResource DockToolToggle}"
+                            <ToggleButton x:Name="TextToggle" Tag="Text" Style="{StaticResource EdToolToggle}"
+                                          Click="Tool_Click" ToolTip="Text (T) — click to place a text box, double-click to edit">
+                                <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconText}" />
+                            </ToggleButton>
+                            <ToggleButton x:Name="LineToggle" Tag="Line" Style="{StaticResource EdToolToggle}"
                                           Click="Tool_Click" ToolTip="Line (L) — hold Shift for 45° steps">
                                 <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconLine}" />
                             </ToggleButton>
-                            <ToggleButton x:Name="ArrowToggle" Tag="Arrow" Style="{StaticResource DockToolToggle}"
+                            <ToggleButton x:Name="ArrowToggle" Tag="Arrow" Style="{StaticResource EdToolToggle}"
                                           Click="Tool_Click" ToolTip="Arrow (A) — hold Shift for 45° steps">
                                 <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconArrow}" />
                             </ToggleButton>
-                            <ToggleButton x:Name="RectangleToggle" Tag="Rectangle" Style="{StaticResource DockToolToggle}"
+                            <ToggleButton x:Name="RectangleToggle" Tag="Rectangle" Style="{StaticResource EdToolToggle}"
                                           Click="Tool_Click" ToolTip="Rectangle (R) — hold Shift for a square">
                                 <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconRectangle}" />
                             </ToggleButton>
-                            <ToggleButton x:Name="EllipseToggle" Tag="Ellipse" Style="{StaticResource DockToolToggle}"
+                            <ToggleButton x:Name="EllipseToggle" Tag="Ellipse" Style="{StaticResource EdToolToggle}"
                                           Click="Tool_Click" ToolTip="Ellipse (O) — hold Shift for a circle">
                                 <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconEllipse}" />
                             </ToggleButton>
-                            <ToggleButton x:Name="EraserToggle" Tag="Eraser" Style="{StaticResource DockToolToggle}"
+                            <ToggleButton x:Name="EraserToggle" Tag="Eraser" Style="{StaticResource EdToolToggle}"
                                           Click="Tool_Click" ToolTip="Eraser (E) — removes whole strokes and shapes">
                                 <ContentControl Style="{StaticResource LucideIcon}" Tag="{StaticResource IconEraser}" />
                             </ToggleButton>
-                        </StackPanel>
+                        </UniformGrid>
                     </Border>
                     <!-- Pen -->
                     <StackPanel x:Name="PenSection">
@@ -335,30 +347,50 @@
                             <toolbar:ColorPickerControl x:Name="EditorColorPicker" HorizontalAlignment="Center" />
                         </Border>
 
-                        <Grid Margin="0,22,0,10">
-                            <TextBlock Text="STROKE WIDTH" Style="{StaticResource SectionLabel}" Margin="0" />
-                            <TextBlock x:Name="PenSizeValue" HorizontalAlignment="Right" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{StaticResource TextBrush}" />
-                        </Grid>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Border Width="48" Height="44" CornerRadius="12" Background="#12FFFFFF">
-                                <Viewbox Width="34" Height="29" Stretch="Uniform">
-                                    <Canvas Width="28" Height="24">
-                                        <Path x:Name="StrokePreviewPath" Data="{StaticResource StrokeCurve}"
-                                              Stroke="#FFE53935" StrokeThickness="3"
-                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
-                                    </Canvas>
-                                </Viewbox>
-                            </Border>
-                            <Slider x:Name="PenSizeSlider" Grid.Column="1" Style="{StaticResource ThemedSlider}"
-                                    Margin="14,0,0,0" VerticalAlignment="Center" Minimum="1" Maximum="24" Value="4"
+                        <StackPanel x:Name="StrokeWidthSection">
+                            <Grid Margin="0,22,0,10">
+                                <TextBlock Text="STROKE WIDTH" Style="{StaticResource SectionLabel}" Margin="0" />
+                                <TextBlock x:Name="PenSizeValue" HorizontalAlignment="Right" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextBrush}" />
+                            </Grid>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Width="48" Height="44" CornerRadius="12" Background="#12FFFFFF">
+                                    <Viewbox Width="34" Height="29" Stretch="Uniform">
+                                        <Canvas Width="28" Height="24">
+                                            <Path x:Name="StrokePreviewPath" Data="{StaticResource StrokeCurve}"
+                                                  Stroke="#FFE53935" StrokeThickness="3"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Border>
+                                <Slider x:Name="PenSizeSlider" Grid.Column="1" Style="{StaticResource ThemedSlider}"
+                                        Margin="14,0,0,0" VerticalAlignment="Center" Minimum="1" Maximum="24" Value="4"
+                                        TickFrequency="1" IsSnapToTickEnabled="True"
+                                        ValueChanged="PenSizeSlider_ValueChanged" />
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel x:Name="TextStyleSection" Visibility="Collapsed">
+                            <Grid Margin="0,22,0,10">
+                                <TextBlock Text="TEXT SIZE" Style="{StaticResource SectionLabel}" Margin="0" />
+                                <TextBlock x:Name="TextSizeValue" Text="28 px" HorizontalAlignment="Right" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{StaticResource TextBrush}" />
+                            </Grid>
+                            <Slider x:Name="TextSizeSlider" Style="{StaticResource ThemedSlider}"
+                                    Minimum="12" Maximum="96" Value="28"
                                     TickFrequency="1" IsSnapToTickEnabled="True"
-                                    ValueChanged="PenSizeSlider_ValueChanged" />
-                        </Grid>
+                                    ValueChanged="TextSizeSlider_ValueChanged" />
+                            <DockPanel Margin="0,16,0,0">
+                                <CheckBox x:Name="TextBackgroundCheck" DockPanel.Dock="Right"
+                                          Style="{StaticResource SwitchCheckBox}"
+                                          Checked="TextBackgroundCheck_Changed" Unchecked="TextBackgroundCheck_Changed" />
+                                <TextBlock Text="Background pill" Style="{StaticResource RowTitle}" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- Select hint (replaces the pen controls until something is selected) -->
@@ -369,7 +401,7 @@
                                                 Width="16" Height="16" Foreground="{StaticResource AccentBrush}" />
                                 <TextBlock Text="Select" Style="{StaticResource RowTitle}" Margin="8,0,0,0" />
                             </StackPanel>
-                            <TextBlock Text="Click a stroke or shape, or drag a box around several. Drag to move, then change the color or width here. Delete removes the selection; Shift+click adds to it."
+                            <TextBlock Text="Click a stroke, text box, or pasted image, or drag a box around strokes. Drag to move, double-click text to edit, resize images from corners, or press Delete to remove."
                                        Style="{StaticResource RowDesc}" />
                         </StackPanel>
                     </Border>
@@ -414,7 +446,7 @@
                         <TextBlock Text="CROP" Style="{StaticResource SectionLabel}" Margin="8,0,0,0"
                                    VerticalAlignment="Center" />
                     </StackPanel>
-                    <TextBlock Text="Drag the handles on the image edges. The crop applies as soon as you let go, and Ctrl+Z brings it back."
+                    <TextBlock Text="Drag the handles on the image edges inward to crop, or outward to expand the white canvas. Ctrl+Z brings it back."
                                Style="{StaticResource RowDesc}" Margin="0" />
 
                     <Border Height="1" Background="{StaticResource PanelEdgeBrush}" Margin="0,22,0,18" />
@@ -433,9 +465,10 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="P / E" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,6" />
-                        <TextBlock Grid.Row="0" Grid.Column="1" Text="Pen / Eraser" Style="{StaticResource MutedLabel}" />
+                        <TextBlock Grid.Row="0" Text="P / E / T" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,6" />
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="Pen / Eraser / Text" Style="{StaticResource MutedLabel}" />
                         <TextBlock Grid.Row="1" Text="L A R O" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,6" />
                         <TextBlock Grid.Row="1" Grid.Column="1" Text="Line, arrow, rect, oval" Style="{StaticResource MutedLabel}" />
                         <TextBlock Grid.Row="2" Text="Shift" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,6" />
@@ -444,8 +477,10 @@
                         <TextBlock Grid.Row="3" Grid.Column="1" Text="Undo / Redo" Style="{StaticResource MutedLabel}" />
                         <TextBlock Grid.Row="4" Text="Ctrl+C" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,6" />
                         <TextBlock Grid.Row="4" Grid.Column="1" Text="Copy image" Style="{StaticResource MutedLabel}" />
-                        <TextBlock Grid.Row="5" Text="Ctrl+wheel" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,0" />
-                        <TextBlock Grid.Row="5" Grid.Column="1" Text="Zoom" Style="{StaticResource MutedLabel}" />
+                        <TextBlock Grid.Row="5" Text="Ctrl+V" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,6" />
+                        <TextBlock Grid.Row="5" Grid.Column="1" Text="Paste image" Style="{StaticResource MutedLabel}" />
+                        <TextBlock Grid.Row="6" Text="Ctrl+wheel" Style="{StaticResource RowTitle}" FontSize="11.5" Margin="0,0,16,0" />
+                        <TextBlock Grid.Row="6" Grid.Column="1" Text="Zoom" Style="{StaticResource MutedLabel}" />
                     </Grid>
                 </StackPanel>
             </ScrollViewer>
@@ -556,15 +591,25 @@
                         <ScaleTransform x:Name="CanvasScale" ScaleX="1" ScaleY="1" />
                     </Grid.LayoutTransform>
 
+                    <Canvas x:Name="CropExpandLayer" IsHitTestVisible="False">
+                        <Rectangle x:Name="CropExpandFill" Fill="White" Visibility="Collapsed" />
+                    </Canvas>
                     <Image x:Name="BackgroundImage" Stretch="None" />
                     <!-- Screen veil: a white wash between the screenshot and the ink; saved as a value, not baked in -->
                     <Rectangle x:Name="VeilLayer" Fill="White" Opacity="0" IsHitTestVisible="False" />
+                    <!-- Pasted images: editable layers above the veil and below ink so you can annotate on top -->
+                    <Canvas x:Name="PastedImagesLayer" IsHitTestVisible="False"
+                            RenderOptions.BitmapScalingMode="HighQuality" />
                     <InkCanvas x:Name="InkSurface" Background="Transparent" EditingMode="Ink"
                                PreviewMouseMove="InkSurface_PreviewMouseMove" PreviewStylusMove="InkSurface_PreviewStylusMove"
                                MouseLeave="InkSurface_PointerLeft" StylusLeave="InkSurface_PointerLeft" />
+                    <!-- Editable text boxes: sit above ink so callouts stay crisp -->
+                    <Canvas x:Name="TextLayer" IsHitTestVisible="False" />
                     <Canvas x:Name="ShapeCanvas" Background="Transparent" IsHitTestVisible="False" Cursor="Cross"
                             MouseLeftButtonDown="ShapeCanvas_MouseDown" MouseMove="ShapeCanvas_MouseMove"
                             MouseLeftButtonUp="ShapeCanvas_MouseUp" LostMouseCapture="ShapeCanvas_LostMouseCapture" />
+                    <Canvas x:Name="TextPlacementLayer" Background="Transparent" IsHitTestVisible="False" Cursor="IBeam"
+                            MouseLeftButtonDown="TextPlacementLayer_MouseDown" />
 
                     <!-- Select tool: catches the pointer while Select is active and draws the selection chrome -->
                     <Canvas x:Name="SelectionLayer" Background="Transparent" IsHitTestVisible="False"
@@ -576,6 +621,14 @@
                                    Stroke="#FF4C8DFF" StrokeThickness="1.5" StrokeDashArray="4,3" Fill="#144C8DFF" />
                         <Rectangle x:Name="MarqueeBox" Visibility="Collapsed" IsHitTestVisible="False"
                                    Stroke="#FF4C8DFF" StrokeThickness="1" Fill="#224C8DFF" />
+                        <Border x:Name="ImageHandleTopLeft" Style="{StaticResource CropHandle}" Visibility="Collapsed"
+                                IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5" />
+                        <Border x:Name="ImageHandleTopRight" Style="{StaticResource CropHandle}" Visibility="Collapsed"
+                                IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5" />
+                        <Border x:Name="ImageHandleBottomLeft" Style="{StaticResource CropHandle}" Visibility="Collapsed"
+                                IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5" />
+                        <Border x:Name="ImageHandleBottomRight" Style="{StaticResource CropHandle}" Visibility="Collapsed"
+                                IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5" />
                         <Border x:Name="SelectionBar" Visibility="Collapsed" Background="#F01D1D21" CornerRadius="8"
                                 BorderBrush="#33FFFFFF" BorderThickness="1" Height="32" RenderTransformOrigin="0,0">
                             <!-- 28 + 1px margins = the bar's 30px inner height (32 minus its 1px border), so the icon sits dead center -->
@@ -586,6 +639,9 @@
                             </Button>
                         </Border>
                     </Canvas>
+
+                    <!-- Active inline TextBox while typing inside a text annotation -->
+                    <Canvas x:Name="TextEditorLayer" />
 
                     <Canvas x:Name="CropVisualLayer" IsHitTestVisible="False">
                         <Rectangle x:Name="CropDimTop" Fill="#99000000" />

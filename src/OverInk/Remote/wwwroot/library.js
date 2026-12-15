@@ -55,8 +55,17 @@ export function createLibraryApi(getToken) {
     thumbUrl(item) {
       return `/lib/${enc(item.id)}/thumb?k=${enc(getToken())}&v=${enc(item.rev)}`;
     },
-    async image(id) {
-      const blob = await (await request(`/lib/${enc(id)}/original`)).blob();
+    async image(id, rev) {
+      const q = rev ? `?v=${enc(rev)}` : '';
+      const blob = await (await request(`/lib/${enc(id)}/original${q}`)).blob();
+      return decodeBlob(blob);
+    },
+    async layersImage(id, rev) {
+      const blob = await (await request(`/lib/${enc(id)}/layers?v=${enc(rev || '')}`)).blob();
+      return decodeBlob(blob);
+    },
+    async textsImage(id, rev) {
+      const blob = await (await request(`/lib/${enc(id)}/texts?v=${enc(rev || '')}`)).blob();
       return decodeBlob(blob);
     },
     async strokes(id) {

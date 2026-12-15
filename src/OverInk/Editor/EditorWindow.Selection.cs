@@ -15,7 +15,10 @@ public partial class EditorWindow
     {
         None,
         Move,
-        Marquee
+        Marquee,
+        MoveImage,
+        ResizeImage,
+        MoveText
     }
 
     private sealed record AttributeSnapshot(Stroke Stroke, Color Color, double Width, double Height);
@@ -34,10 +37,16 @@ public partial class EditorWindow
     private List<AttributeSnapshot>? _attributesBefore;
     private DispatcherTimer? _selectionEditTimer;
 
-    private bool HasSelection => _selected.Count > 0;
+    private bool HasStrokeSelection => _selected.Count > 0;
+    private bool HasImageSelection => _selectedImage is not null;
+    private bool HasTextSelection => _selectedText is not null;
+    private bool HasSelection => HasStrokeSelection || HasImageSelection || HasTextSelection;
 
-    /// <summary>The color the swatches and wheel show: the selection's while something is selected, else the pen's.</summary>
-    private Color DisplayColor => HasSelection ? _selected[0].DrawingAttributes.Color : _penColor;
+    /// <summary>The color the swatches and wheel show: the selection's while strokes or text are selected, else the pen's.</summary>
+    private Color DisplayColor =>
+        HasTextSelection ? _selectedText!.Color :
+        HasStrokeSelection ? _selected[0].DrawingAttributes.Color :
+        _penColor;
 
     private double CurrentScale => Math.Max(0.05, CanvasScale.ScaleX);
 
@@ -46,17 +55,42 @@ public partial class EditorWindow
     private void SetSelection(IEnumerable<Stroke> strokes)
     {
         FlushSelectionEdit();
+        FlushTextStyleEdit();
+        _selectedImage = null;
+        _selectedText = null;
         _selected.Clear();
         _selected.AddRange(strokes);
+        OnSelectionChanged();
+    }
+
+    private void SelectImage(PastedImage image)
+    {
+        FlushSelectionEdit();
+        FlushTextStyleEdit();
+        _selected.Clear();
+        _selectedText = null;
+        _selectedImage = image;
+        OnSelectionChanged();
+    }
+
+    private void SelectText(TextAnnotation text)
+    {
+        FlushSelectionEdit();
+        FlushTextStyleEdit();
+        _selected.Clear();
+        _selectedImage = null;
+        _selectedText = text;
         OnSelectionChanged();
     }
 
     private void ClearSelection()
     {
         FlushSelectionEdit();
+        FlushTextStyleEdit();
         if (_selectDrag != SelectDrag.None)
         {
             _selectDrag = SelectDrag.None;
+            _activeImageResizeHandle = null;
             MarqueeBox.Visibility = Visibility.Collapsed;
             if (SelectionLayer.IsMouseCaptured)
             {
@@ -64,12 +98,14 @@ public partial class EditorWindow
             }
         }
 
-        if (_selected.Count == 0)
+        if (_selected.Count == 0 && _selectedImage is null && _selectedText is null)
         {
             return;
         }
 
         _selected.Clear();
+        _selectedImage = null;
+        _selectedText = null;
         OnSelectionChanged();
     }
 
@@ -78,12 +114,18 @@ public partial class EditorWindow
         UpdateSelectionVisuals(rebuildMarks: true);
         UpdateToolPanels();
 
-        // Make the color and width controls reflect the selection (or go back to the pen's values).
+        // Make the color, width, and text controls reflect the selection (or go back to the tool defaults).
         _syncingSelectionUi = true;
         try
         {
-            var width = HasSelection ? _selected[0].DrawingAttributes.Width : InkSurface.DefaultDrawingAttributes.Width;
+            var width = HasStrokeSelection ? _selected[0].DrawingAttributes.Width : InkSurface.DefaultDrawingAttributes.Width;
             PenSizeSlider.Value = Math.Clamp(width, PenSizeSlider.Minimum, PenSizeSlider.Maximum);
+
+            var fontSize = HasTextSelection ? _selectedText!.FontSize : _textFontSize;
+            TextSizeSlider.Value = Math.Clamp(fontSize, TextSizeSlider.Minimum, TextSizeSlider.Maximum);
+            TextSizeValue.Text = $"{(int)Math.Round(TextSizeSlider.Value)} px";
+            TextBackgroundCheck.IsChecked = HasTextSelection ? _selectedText!.HasBackground : _textHasBackground;
+
             EditorColorPicker.SetColor(DisplayColor);
         }
         finally
@@ -94,17 +136,22 @@ public partial class EditorWindow
         UpdateSwatchSelection();
     }
 
-    /// <summary>The pen controls and hints depend on the tool and on whether a selection exists.</summary>
+    /// <summary>The pen/text controls and hints depend on the tool and on what is currently selected.</summary>
     private void UpdateToolPanels()
     {
         var erasing = _tool == SketchTool.Eraser;
         var selecting = _tool == SketchTool.Select;
-        PenSection.Visibility = erasing || (selecting && !HasSelection) ? Visibility.Collapsed : Visibility.Visible;
+        var showTextStyle = _tool == SketchTool.Text || HasTextSelection;
+        var showColorPanel = !erasing && (!selecting || HasStrokeSelection || HasTextSelection);
+
+        PenSection.Visibility = showColorPanel ? Visibility.Visible : Visibility.Collapsed;
+        StrokeWidthSection.Visibility = showTextStyle ? Visibility.Collapsed : Visibility.Visible;
+        TextStyleSection.Visibility = showTextStyle ? Visibility.Visible : Visibility.Collapsed;
         EraserHint.Visibility = erasing ? Visibility.Visible : Visibility.Collapsed;
-        SelectHint.Visibility = selecting && !HasSelection ? Visibility.Visible : Visibility.Collapsed;
+        SelectHint.Visibility = selecting && !HasStrokeSelection && !HasTextSelection ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    // ----- Chrome (dashed box + floating delete bar) -----
+    // ----- Chrome (dashed box + floating delete bar + image resize handles) -----
 
     private void UpdateSelectionVisuals(bool rebuildMarks = false)
     {
@@ -113,11 +160,14 @@ public partial class EditorWindow
             return;
         }
 
+        var scale = CurrentScale;
+        UpdateImageResizeHandles(scale);
+
         if (rebuildMarks)
         {
             RebuildSelectionMarks();
         }
-        else
+        else if (HasStrokeSelection)
         {
             // While dragging, the halo and end points ride along with the strokes instead of being rebuilt.
             SelectionMarks.RenderTransform = _moveTotal.LengthSquared > 0
@@ -132,8 +182,11 @@ public partial class EditorWindow
             return;
         }
 
-        var scale = CurrentScale;
-        var bounds = StrokeSelection.Bounds(_selected);
+        var bounds = HasImageSelection
+            ? _selectedImage!.Bounds
+            : HasTextSelection
+                ? _selectedText!.MeasureBounds()
+                : StrokeSelection.Bounds(_selected);
         if (bounds.IsEmpty)
         {
             SelectionBox.Visibility = Visibility.Collapsed;
@@ -142,8 +195,12 @@ public partial class EditorWindow
         }
 
         // Chrome is drawn inside the zoomed canvas but sized in screen pixels.
-        var pad = 3 / scale;
-        bounds.Inflate(pad, pad);
+        var pad = HasImageSelection || HasTextSelection ? 0 : 3 / scale;
+        if (pad > 0)
+        {
+            bounds.Inflate(pad, pad);
+        }
+
         SelectionBox.StrokeThickness = 1.5 / scale;
         SelectionBox.StrokeDashArray = new DoubleCollection { 4, 3 };
         Canvas.SetLeft(SelectionBox, bounds.Left);
@@ -153,7 +210,7 @@ public partial class EditorWindow
         SelectionBox.Visibility = Visibility.Visible;
 
         SelectionBar.RenderTransform = new ScaleTransform(1 / scale, 1 / scale);
-        var gap = 6 / scale;
+        var gap = (HasImageSelection ? 12 : 6) / scale;
         var barTop = bounds.Top - gap - SelectionBarHeight / scale;
         if (barTop < 0)
         {
@@ -185,7 +242,7 @@ public partial class EditorWindow
     {
         SelectionMarks.Children.Clear();
         SelectionMarks.RenderTransform = Transform.Identity;
-        if (!HasSelection)
+        if (!HasStrokeSelection)
         {
             return;
         }
@@ -252,8 +309,45 @@ public partial class EditorWindow
         }
 
         var pos = e.GetPosition(SelectionLayer);
-        var hit = StrokeSelection.HitTop(InkSurface.Strokes, pos, Math.Max(3, SelectHitRadius / CurrentScale));
         var additive = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+
+        // 1. Corner resize handle on the currently selected pasted image.
+        if (!additive && HasImageSelection && HitImageResizeHandle(pos) is { } handle)
+        {
+            _activeImageResizeHandle = handle;
+            _imageDragStartBounds = _selectedImage!.Bounds;
+            _selectDrag = SelectDrag.ResizeImage;
+            SelectionLayer.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
+
+        // 2. Text boxes sit at the top of the canvas.
+        if (!additive && HitTopTextAnnotation(pos) is { } textHit)
+        {
+            if (e.ClickCount >= 2)
+            {
+                BeginTextEdit(textHit, isNew: false);
+                e.Handled = true;
+                return;
+            }
+
+            if (!ReferenceEquals(_selectedText, textHit))
+            {
+                SelectText(textHit);
+            }
+
+            _selectStart = pos;
+            _selectLast = pos;
+            _textDragStartPos = new Point(textHit.X, textHit.Y);
+            _selectDrag = SelectDrag.MoveText;
+            SelectionLayer.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
+
+        // 3. Ink strokes sit above pasted images, so they win hit testing next.
+        var hit = StrokeSelection.HitTop(InkSurface.Strokes, pos, Math.Max(3, SelectHitRadius / CurrentScale));
 
         if (additive)
         {
@@ -286,10 +380,21 @@ public partial class EditorWindow
             SetSelection(StrokeSelection.ExpandGroups(InkSurface.Strokes, new[] { hit }));
             BeginMove();
         }
-        else if (hit is not null || (HasSelection && SelectionBounds.Contains(pos)))
+        else if (hit is not null || (HasStrokeSelection && SelectionBounds.Contains(pos)))
         {
-            // On selected ink, or inside the selection's box: grab the selection.
+            // On selected ink, or inside the stroke selection's box: grab the selection.
             BeginMove();
+        }
+        else if (HitTopPastedImage(pos) is { } imageHit)
+        {
+            // 3. Pasted image underneath ink.
+            if (!ReferenceEquals(_selectedImage, imageHit))
+            {
+                SelectImage(imageHit);
+            }
+
+            _imageDragStartBounds = imageHit.Bounds;
+            _selectDrag = SelectDrag.MoveImage;
         }
         else
         {
@@ -327,6 +432,53 @@ public partial class EditorWindow
 
                 break;
             }
+            case SelectDrag.MoveImage:
+            {
+                if (_selectedImage is not null)
+                {
+                    var delta = pos - _selectLast;
+                    _selectLast = pos;
+                    if (delta.LengthSquared > 0)
+                    {
+                        _selectedImage.X += delta.X;
+                        _selectedImage.Y += delta.Y;
+                        SyncPastedImageVisual(_selectedImage);
+                        UpdateSelectionVisuals();
+                    }
+                }
+
+                break;
+            }
+            case SelectDrag.ResizeImage:
+            {
+                if (_selectedImage is not null && _activeImageResizeHandle is not null)
+                {
+                    var lockAspect = (Keyboard.Modifiers & ModifierKeys.Shift) == 0;
+                    _selectedImage.Bounds = PastedImage.ResizeFromCorner(
+                        _activeImageResizeHandle, _imageDragStartBounds, pos, lockAspect);
+                    SyncPastedImageVisual(_selectedImage);
+                    UpdateSelectionVisuals();
+                }
+
+                break;
+            }
+            case SelectDrag.MoveText:
+            {
+                if (_selectedText is not null)
+                {
+                    var delta = pos - _selectLast;
+                    _selectLast = pos;
+                    if (delta.LengthSquared > 0)
+                    {
+                        _selectedText.X += delta.X;
+                        _selectedText.Y += delta.Y;
+                        SyncTextVisual(_selectedText);
+                        UpdateSelectionVisuals();
+                    }
+                }
+
+                break;
+            }
             case SelectDrag.Marquee:
             {
                 var rect = new Rect(_selectStart, pos);
@@ -339,7 +491,21 @@ public partial class EditorWindow
                 break;
             }
             default:
-                SelectionLayer.Cursor = HasSelection && SelectionBounds.Contains(pos) ? Cursors.SizeAll : Cursors.Arrow;
+                if (HasImageSelection && HitImageResizeHandle(pos) is { } hoverHandle)
+                {
+                    SelectionLayer.Cursor = CursorForImageHandle(hoverHandle);
+                }
+                else if ((HasImageSelection && _selectedImage!.Bounds.Contains(pos)) ||
+                         (HasTextSelection && _selectedText!.MeasureBounds().Contains(pos)) ||
+                         (HasStrokeSelection && SelectionBounds.Contains(pos)))
+                {
+                    SelectionLayer.Cursor = Cursors.SizeAll;
+                }
+                else
+                {
+                    SelectionLayer.Cursor = Cursors.Arrow;
+                }
+
                 break;
         }
     }
@@ -362,6 +528,21 @@ public partial class EditorWindow
         if (drag == SelectDrag.Move)
         {
             CommitMove();
+        }
+        else if (drag is SelectDrag.MoveImage or SelectDrag.ResizeImage)
+        {
+            _activeImageResizeHandle = null;
+            if (_selectedImage is not null)
+            {
+                CommitImageTransform(_selectedImage, _imageDragStartBounds, _selectedImage.Bounds);
+            }
+        }
+        else if (drag == SelectDrag.MoveText)
+        {
+            if (_selectedText is not null)
+            {
+                CommitTextMove(_selectedText, _textDragStartPos, new Point(_selectedText.X, _selectedText.Y));
+            }
         }
         else
         {
@@ -387,10 +568,19 @@ public partial class EditorWindow
 
         var drag = _selectDrag;
         _selectDrag = SelectDrag.None;
+        _activeImageResizeHandle = null;
         MarqueeBox.Visibility = Visibility.Collapsed;
         if (drag == SelectDrag.Move)
         {
             CommitMove();
+        }
+        else if (drag is SelectDrag.MoveImage or SelectDrag.ResizeImage && _selectedImage is not null)
+        {
+            CommitImageTransform(_selectedImage, _imageDragStartBounds, _selectedImage.Bounds);
+        }
+        else if (drag == SelectDrag.MoveText && _selectedText is not null)
+        {
+            CommitTextMove(_selectedText, _textDragStartPos, new Point(_selectedText.X, _selectedText.Y));
         }
     }
 
@@ -427,15 +617,67 @@ public partial class EditorWindow
 
     private void DeleteSelection()
     {
-        if (!HasSelection)
+        if (HasTextSelection)
+        {
+            var doomed = _selectedText!;
+            var index = _textAnnotations.IndexOf(doomed);
+            ClearSelection();
+            if (index >= 0)
+            {
+                _textAnnotations.RemoveAt(index);
+                RebuildTextVisuals();
+                MarkDirty();
+                PushHistory(new HistoryEntry(
+                    Undo: () =>
+                    {
+                        _textAnnotations.Insert(Math.Clamp(index, 0, _textAnnotations.Count), doomed);
+                        RebuildTextVisuals();
+                    },
+                    Redo: () =>
+                    {
+                        _textAnnotations.Remove(doomed);
+                        RebuildTextVisuals();
+                    }));
+            }
+
+            return;
+        }
+
+        if (HasImageSelection)
+        {
+            var doomed = _selectedImage!;
+            var index = _pastedImages.IndexOf(doomed);
+            ClearSelection();
+            if (index >= 0)
+            {
+                _pastedImages.RemoveAt(index);
+                RebuildPastedImagesVisuals();
+                MarkDirty();
+                PushHistory(new HistoryEntry(
+                    Undo: () =>
+                    {
+                        _pastedImages.Insert(Math.Clamp(index, 0, _pastedImages.Count), doomed);
+                        RebuildPastedImagesVisuals();
+                    },
+                    Redo: () =>
+                    {
+                        _pastedImages.Remove(doomed);
+                        RebuildPastedImagesVisuals();
+                    }));
+            }
+
+            return;
+        }
+
+        if (!HasStrokeSelection)
         {
             return;
         }
 
-        var doomed = new StrokeCollection(_selected);
+        var doomedStrokes = new StrokeCollection(_selected);
         ClearSelection();
         // Strokes_Changed records the undo step.
-        InkSurface.Strokes.Remove(doomed);
+        InkSurface.Strokes.Remove(doomedStrokes);
     }
 
     // ----- Color and width -----
@@ -448,7 +690,11 @@ public partial class EditorWindow
             return;
         }
 
-        if (HasSelection)
+        if (HasTextSelection)
+        {
+            ApplySelectedTextColor(color);
+        }
+        else if (HasStrokeSelection)
         {
             BeginSelectionEdit();
             foreach (var stroke in _selected)

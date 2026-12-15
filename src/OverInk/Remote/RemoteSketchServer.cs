@@ -600,7 +600,7 @@ public sealed class RemoteSketchServer : IDisposable
     private void ApplySetTool(string json)
     {
         var msg = RemoteJson.Deserialize<RemoteSetTool>(json);
-        if (msg is null || !Enum.TryParse<SketchTool>(msg.Tool, true, out var tool) || tool == SketchTool.Select)
+        if (msg is null || !Enum.TryParse<SketchTool>(msg.Tool, true, out var tool) || tool is SketchTool.Select or SketchTool.Text)
         {
             return;
         }
@@ -805,7 +805,7 @@ public sealed class RemoteSketchServer : IDisposable
     private async Task DispatchShapePreviewAsync(RemoteConnectedClient client, string json)
     {
         var msg = RemoteJson.Deserialize<RemoteShapePreview>(json);
-        if (msg is null || !Enum.TryParse<SketchTool>(msg.Tool, true, out var tool) || tool == SketchTool.Select)
+        if (msg is null || !Enum.TryParse<SketchTool>(msg.Tool, true, out var tool) || tool is SketchTool.Select or SketchTool.Text)
         {
             return;
         }
@@ -822,7 +822,7 @@ public sealed class RemoteSketchServer : IDisposable
     private async Task DispatchShapeCommitAsync(RemoteConnectedClient client, string json)
     {
         var msg = RemoteJson.Deserialize<RemoteShapeCommit>(json);
-        if (msg is null || !Enum.TryParse<SketchTool>(msg.Tool, true, out var tool) || tool == SketchTool.Select)
+        if (msg is null || !Enum.TryParse<SketchTool>(msg.Tool, true, out var tool) || tool is SketchTool.Select or SketchTool.Text)
         {
             return;
         }

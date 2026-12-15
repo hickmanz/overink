@@ -1,5 +1,5 @@
 import { icon } from './icons.js?v=6';
-import { createLibraryApi, renderLibraryGrid, LibraryError } from './library.js?v=4';
+import { createLibraryApi, renderLibraryGrid, LibraryError } from './library.js?v=6';
 
 const params = new URLSearchParams(location.search);
 const allowMouse = params.get('mouse') === '1'
@@ -91,6 +91,10 @@ let openPopover = null;
  */
 let libToken = '';
 let docMode = false;
+/** Transparent PNG of pasted-image layers for the open capture; drawn above the screen veil and below ink. */
+let docLayersBitmap = null;
+/** Transparent PNG of text boxes for the open capture; drawn above ink. */
+let docTextsBitmap = null;
 /** The PC screen's logical size from `welcome`/`state`; `screenW/H` hold the capture's size while in doc mode. */
 let liveScreenW = 1920;
 let liveScreenH = 1080;
@@ -1170,6 +1174,10 @@ function paintFrame() {
       fctx.fillStyle = `rgba(255, 255, 255, ${screenVeil})`;
       fctx.fillRect(contentRect.x, contentRect.y, contentRect.w, contentRect.h);
     }
+    // Pasted images sit above the screen veil and below ink, matching the PC editor.
+    if (docMode && docLayersBitmap) {
+      fctx.drawImage(docLayersBitmap, contentRect.x, contentRect.y, contentRect.w, contentRect.h);
+    }
   } else {
     fctx.fillStyle = '#222';
     fctx.fillRect(0, 0, innerWidth, innerHeight);
@@ -1240,6 +1248,13 @@ function paintCommittedLayer() {
   pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   pctx.clearRect(0, 0, innerWidth, innerHeight);
   drawStrokeMap(pctx, vectorInk, sel.hidden);
+  if (docMode && docTextsBitmap) {
+    pctx.save();
+    applyViewTransform(pctx);
+    updateContentRect();
+    pctx.drawImage(docTextsBitmap, contentRect.x, contentRect.y, contentRect.w, contentRect.h);
+    pctx.restore();
+  }
   committedLayer.key = committedInkKey();
   committedLayer.version = vectorInk.version;
 }
@@ -3112,8 +3127,16 @@ async function openDocument(id, name, { discard = false, keepView = false, silen
 
   let image;
   let data;
+  let layersBitmap = null;
+  let textsBitmap = null;
   try {
-    [image, data] = await Promise.all([libraryApi.image(id), libraryApi.strokes(id)]);
+    data = await libraryApi.strokes(id);
+    const fetches = [
+      libraryApi.image(id, data.rev),
+      data.hasLayers ? libraryApi.layersImage(id, data.rev).catch(() => null) : Promise.resolve(null),
+      data.hasTexts ? libraryApi.textsImage(id, data.rev).catch(() => null) : Promise.resolve(null)
+    ];
+    [image, layersBitmap, textsBitmap] = await Promise.all(fetches);
   } catch (err) {
     if (seq !== doc.loadSeq) return;
     showToast(`Could not open: ${libErrorText(err)}`, { kind: 'error', ms: 6000 });
@@ -3135,6 +3158,8 @@ async function openDocument(id, name, { discard = false, keepView = false, silen
   screenW = doc.w / doc.scale;
   screenH = doc.h / doc.scale;
   frameBitmap = image;
+  docLayersBitmap = layersBitmap;
+  docTextsBitmap = textsBitmap;
   // The capture is served clean; its veil comes with the strokes and is drawn client-side (see paintFrame).
   screenVeil = Math.max(0, Math.min(DOC_VEIL_MAX / 100, Number(data.veil) || 0));
   doc.veil = screenVeil;
@@ -3193,6 +3218,8 @@ async function closeDocument(toLibrary) {
   const saved = liveSaved;
   liveSaved = null;
   frameBitmap = saved ? saved.frameBitmap : null;
+  docLayersBitmap = null;
+  docTextsBitmap = null;
   if (saved) {
     Object.assign(view, saved.view);
     screenVeil = saved.veil || 0;

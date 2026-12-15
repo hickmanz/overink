@@ -53,6 +53,7 @@ public partial class EditorWindow : Window
     private Rect _cropBoundsAtDragStart;
     private Point? _dragStart;
     private const double MinCropSize = 48;
+    private const double MaxCanvasEdge = 8192;
     private const double HandleHalf = 6;
     private CaptureTrayEntry? _dragEntry;
 
@@ -317,6 +318,8 @@ public partial class EditorWindow : Window
         _veilHistoryTimer.Stop();
         _veilEditPending = false;
         SetVeil(_library.LoadVeil(item));
+        LoadPastedImages(_library.LoadLayers(item));
+        LoadTextAnnotations(_library.LoadTexts(item));
         InkSurface.Strokes.Clear();
         foreach (var stroke in strokes)
         {
@@ -363,8 +366,18 @@ public partial class EditorWindow : Window
         var h = _originalSource.PixelHeight;
         CanvasHost.Width = w;
         CanvasHost.Height = h;
+        CropExpandLayer.Width = w;
+        CropExpandLayer.Height = h;
+        PastedImagesLayer.Width = w;
+        PastedImagesLayer.Height = h;
         InkSurface.Width = w;
         InkSurface.Height = h;
+        TextLayer.Width = w;
+        TextLayer.Height = h;
+        TextPlacementLayer.Width = w;
+        TextPlacementLayer.Height = h;
+        TextEditorLayer.Width = w;
+        TextEditorLayer.Height = h;
         CropVisualLayer.Width = w;
         CropVisualLayer.Height = h;
         CropHandleLayer.Width = w;
@@ -506,7 +519,7 @@ public partial class EditorWindow : Window
         }
 
         var size = Math.Max(1, e.NewValue);
-        if (HasSelection)
+        if (HasStrokeSelection)
         {
             if (!_syncingSelectionUi)
             {
@@ -568,6 +581,13 @@ public partial class EditorWindow : Window
         var r = _cropBounds;
 
         var showDim = IsCropModified();
+        var expanding = showDim && (r.Left < -0.5 || r.Top < -0.5 || r.Right > w + 0.5 || r.Bottom > h + 0.5);
+        CropExpandFill.Visibility = expanding ? Visibility.Visible : Visibility.Collapsed;
+        if (expanding)
+        {
+            SetRect(CropExpandFill, r.Left, r.Top, r.Width, r.Height);
+        }
+
         CropDimTop.Visibility = showDim ? Visibility.Visible : Visibility.Collapsed;
         CropDimLeft.Visibility = showDim ? Visibility.Visible : Visibility.Collapsed;
         CropDimRight.Visibility = showDim ? Visibility.Visible : Visibility.Collapsed;
@@ -575,10 +595,13 @@ public partial class EditorWindow : Window
 
         if (showDim)
         {
-            SetRect(CropDimTop, 0, 0, w, Math.Max(0, r.Top));
-            SetRect(CropDimLeft, 0, r.Top, Math.Max(0, r.Left), r.Height);
-            SetRect(CropDimRight, r.Right, r.Top, Math.Max(0, w - r.Right), r.Height);
-            SetRect(CropDimBottom, 0, r.Bottom, w, Math.Max(0, h - r.Bottom));
+            var visTop = Math.Clamp(r.Top, 0, h);
+            var visBottom = Math.Clamp(r.Bottom, 0, h);
+            var visH = Math.Max(0, visBottom - visTop);
+            SetRect(CropDimTop, 0, 0, w, visTop);
+            SetRect(CropDimLeft, 0, visTop, Math.Clamp(r.Left, 0, w), visH);
+            SetRect(CropDimRight, Math.Clamp(r.Right, 0, w), visTop, Math.Max(0, w - Math.Clamp(r.Right, 0, w)), visH);
+            SetRect(CropDimBottom, 0, visBottom, w, Math.Max(0, h - visBottom));
         }
 
         SetRect(CropFrame, r.Left, r.Top, r.Width, r.Height);
@@ -667,6 +690,7 @@ public partial class EditorWindow : Window
             _ => InkCanvasEditingMode.None
         };
         ShapeCanvas.IsHitTestVisible = IsShapeTool(_tool);
+        TextPlacementLayer.IsHitTestVisible = _tool == SketchTool.Text;
         SelectionLayer.IsHitTestVisible = _tool == SketchTool.Select;
 
         // The pen draws its own cursor (see BrushCursor) so thin strokes never make the pointer vanish.
@@ -713,8 +737,6 @@ public partial class EditorWindow : Window
 
     private Rect AdjustCropBounds(string handle, Rect start, Point pointer)
     {
-        var maxW = CanvasHost.Width;
-        var maxH = CanvasHost.Height;
         var left = start.Left;
         var top = start.Top;
         var right = start.Right;
@@ -723,32 +745,32 @@ public partial class EditorWindow : Window
         switch (handle)
         {
             case "Left":
-                left = Math.Clamp(pointer.X, 0, right - MinCropSize);
+                left = Math.Clamp(pointer.X, right - MaxCanvasEdge, right - MinCropSize);
                 break;
             case "Right":
-                right = Math.Clamp(pointer.X, left + MinCropSize, maxW);
+                right = Math.Clamp(pointer.X, left + MinCropSize, left + MaxCanvasEdge);
                 break;
             case "Top":
-                top = Math.Clamp(pointer.Y, 0, bottom - MinCropSize);
+                top = Math.Clamp(pointer.Y, bottom - MaxCanvasEdge, bottom - MinCropSize);
                 break;
             case "Bottom":
-                bottom = Math.Clamp(pointer.Y, top + MinCropSize, maxH);
+                bottom = Math.Clamp(pointer.Y, top + MinCropSize, top + MaxCanvasEdge);
                 break;
             case "TopLeft":
-                left = Math.Clamp(pointer.X, 0, right - MinCropSize);
-                top = Math.Clamp(pointer.Y, 0, bottom - MinCropSize);
+                left = Math.Clamp(pointer.X, right - MaxCanvasEdge, right - MinCropSize);
+                top = Math.Clamp(pointer.Y, bottom - MaxCanvasEdge, bottom - MinCropSize);
                 break;
             case "TopRight":
-                right = Math.Clamp(pointer.X, left + MinCropSize, maxW);
-                top = Math.Clamp(pointer.Y, 0, bottom - MinCropSize);
+                right = Math.Clamp(pointer.X, left + MinCropSize, left + MaxCanvasEdge);
+                top = Math.Clamp(pointer.Y, bottom - MaxCanvasEdge, bottom - MinCropSize);
                 break;
             case "BottomLeft":
-                left = Math.Clamp(pointer.X, 0, right - MinCropSize);
-                bottom = Math.Clamp(pointer.Y, top + MinCropSize, maxH);
+                left = Math.Clamp(pointer.X, right - MaxCanvasEdge, right - MinCropSize);
+                bottom = Math.Clamp(pointer.Y, top + MinCropSize, top + MaxCanvasEdge);
                 break;
             case "BottomRight":
-                right = Math.Clamp(pointer.X, left + MinCropSize, maxW);
-                bottom = Math.Clamp(pointer.Y, top + MinCropSize, maxH);
+                right = Math.Clamp(pointer.X, left + MinCropSize, left + MaxCanvasEdge);
+                bottom = Math.Clamp(pointer.Y, top + MinCropSize, top + MaxCanvasEdge);
                 break;
         }
 
@@ -881,8 +903,10 @@ public partial class EditorWindow : Window
 
     private void Undo()
     {
+        CommitTextEdit();
         FlushVeilHistory();
         FlushSelectionEdit();
+        FlushTextStyleEdit();
         if (_undoStack.Count == 0 || _currentItem is null)
         {
             return;
@@ -897,8 +921,10 @@ public partial class EditorWindow : Window
 
     private void Redo()
     {
+        CommitTextEdit();
         FlushVeilHistory();
         FlushSelectionEdit();
+        FlushTextStyleEdit();
         if (_redoStack.Count == 0 || _currentItem is null)
         {
             return;
@@ -930,6 +956,7 @@ public partial class EditorWindow : Window
 
     private void TrySaveCurrent(bool background = false)
     {
+        CommitTextEdit();
         if (_currentItem is null || !_isDirty)
         {
             return;
@@ -949,8 +976,10 @@ public partial class EditorWindow : Window
             return;
         }
 
+        CommitTextEdit();
         FlushVeilHistory();
         FlushSelectionEdit();
+        FlushTextStyleEdit();
         // A plain PNG (dropped into the folder) has no original to keep apart from the veil and ink: give it
         // sidecars first so they stay editable instead of being baked into the only copy of the image.
         if (!_currentItem.HasEditableSidecars)
@@ -962,6 +991,8 @@ public partial class EditorWindow : Window
         var original = _originalSource;
         var veil = _veil;
         var writeOriginal = _originalChanged;
+        var layers = SnapshotPastedImages();
+        var texts = SnapshotTextAnnotations();
         var flattened = RenderFlattened();
 
         if (background)
@@ -969,12 +1000,12 @@ public partial class EditorWindow : Window
             var strokes = InkSurface.Strokes.Clone();
             _isDirty = false;
             _originalChanged = false;
-            SaveInBackground(item, () => _library.SaveDocument(item, original, strokes, flattened, veil, writeOriginal));
+            SaveInBackground(item, () => _library.SaveDocument(item, original, strokes, flattened, veil, writeOriginal, layers, texts));
             return;
         }
 
         WaitForPendingSave(item);
-        _library.SaveDocument(item, original, InkSurface.Strokes, flattened, veil, writeOriginal);
+        _library.SaveDocument(item, original, InkSurface.Strokes, flattened, veil, writeOriginal, layers, texts);
         _loadedRevision = _library.GetRevision(item);
         _isDirty = false;
         _originalChanged = false;
@@ -1071,7 +1102,7 @@ public partial class EditorWindow : Window
         }
     }
     private BitmapSource RenderFlattened() =>
-        CaptureRenderer.Flatten(_originalSource, InkSurface.Strokes, _veil);
+        CaptureRenderer.Flatten(_originalSource, InkSurface.Strokes, _veil, _pastedImages, _textAnnotations);
 
     /// <summary>Gutter (screen px, matching <c>CanvasHost.Margin</c>) kept around the image so edge crop handles can be grabbed.</summary>
     private const double CanvasMargin = 24;
@@ -1147,6 +1178,7 @@ public partial class EditorWindow : Window
             switch (key)
             {
                 case Key.C: Copy_Click(this, new RoutedEventArgs()); break;
+                case Key.V: PasteImageFromClipboard(); break;
                 case Key.Z: Undo(); break;
                 case Key.Y: Redo(); break;
                 case Key.S: SaveCurrent(showToast: true); break;
@@ -1172,11 +1204,13 @@ public partial class EditorWindow : Window
             {
                 case Key.P: SelectPen(); break;
                 case Key.E: SelectEraser(); break;
+                case Key.T: SelectTool(SketchTool.Text); break;
                 case Key.L: SelectTool(SketchTool.Line); break;
                 case Key.A: SelectTool(SketchTool.Arrow); break;
                 case Key.R: SelectTool(SketchTool.Rectangle); break;
                 case Key.O: SelectTool(SketchTool.Ellipse); break;
                 case Key.V: SelectTool(SketchTool.Select); break;
+                case Key.Enter when HasTextSelection: BeginTextEdit(_selectedText!, isNew: false); break;
                 case Key.Delete or Key.Back when HasSelection: DeleteSelection(); break;
                 case Key.Escape when HasSelection: ClearSelection(); break;
                 default: handled = false; break;
@@ -1285,6 +1319,7 @@ public partial class EditorWindow : Window
 
     private void SelectTool(SketchTool tool)
     {
+        CommitTextEdit();
         CancelShapeDrag();
         if (tool != SketchTool.Select)
         {
@@ -1297,6 +1332,7 @@ public partial class EditorWindow : Window
         foreach (var (toggle, mapped) in new[]
                  {
                      (PenToggle, SketchTool.Pen),
+                     (TextToggle, SketchTool.Text),
                      (LineToggle, SketchTool.Line),
                      (ArrowToggle, SketchTool.Arrow),
                      (RectangleToggle, SketchTool.Rectangle),
@@ -1440,25 +1476,25 @@ public partial class EditorWindow : Window
 
         var x = (int)Math.Floor(_cropBounds.X);
         var y = (int)Math.Floor(_cropBounds.Y);
-        var w = (int)Math.Ceiling(_cropBounds.Width);
-        var h = (int)Math.Ceiling(_cropBounds.Height);
-        w = Math.Min(w, _originalSource.PixelWidth - x);
-        h = Math.Min(h, _originalSource.PixelHeight - y);
+        var w = Math.Max(1, (int)Math.Ceiling(_cropBounds.Right) - x);
+        var h = Math.Max(1, (int)Math.Ceiling(_cropBounds.Bottom) - y);
 
-        var cropped = new CroppedBitmap(_originalSource, new Int32Rect(x, y, w, h));
-        cropped.Freeze();
+        var resized = CaptureRenderer.CropOrExpand(_originalSource, new Int32Rect(x, y, w, h));
 
         var previous = _originalSource;
-        ApplyCrop(cropped, -x, -y);
+        ApplyCrop(resized, -x, -y);
         PushHistory(new HistoryEntry(
             Undo: () => ApplyCrop(previous, x, y),
-            Redo: () => ApplyCrop(cropped, -x, -y)));
+            Redo: () => ApplyCrop(resized, -x, -y)));
     }
 
-    /// <summary>Swaps in a new background and shifts the ink by (dx, dy) so it stays aligned.</summary>
+    /// <summary>Swaps in a new background and shifts the ink, pasted images, and text boxes by (dx, dy) so they stay aligned.</summary>
     private void ApplyCrop(BitmapSource source, double dx, double dy)
     {
+        CommitTextEdit();
         InkSurface.Strokes.Transform(new Matrix(1, 0, 0, 1, dx, dy), false);
+        TranslatePastedImages(dx, dy);
+        TranslateTextAnnotations(dx, dy);
         _originalSource = source;
         _originalChanged = true;
         BackgroundImage.Source = source;
@@ -1802,6 +1838,8 @@ public partial class EditorWindow : Window
             else
             {
                 BackgroundImage.Source = null;
+                ClearPastedImages();
+                ClearTextAnnotations();
                 _loadingDocument = true;
                 InkSurface.Strokes.Clear();
                 _loadingDocument = false;
